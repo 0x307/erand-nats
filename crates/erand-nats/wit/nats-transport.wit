@@ -1,0 +1,142 @@
+// nats-transport.wit — the erand-nats Runtime's primary exported interface.
+//
+// Authoritative per witan-gossip-docs architecture doc §9.3
+// (07-nats-gossip-full-integration.md) and finalized per plan doc
+// 05-phase-4-nats-runtime-extraction.md §4.1: JetStream/KV function
+// *signatures* are complete and authoritative now; their *bodies* are
+// permitted to be stubbed in this phase (see the JetStream/KV section of src/transport.rs).
+//
+// Part of the `erend:nats@0.2.0` package (declared once, in `world.wit`).
+
+interface nats-transport {
+
+    /// All errors returned by the erand-nats runtime's transport surface.
+    variant nats-error {
+        not-connected,
+        connect-failed(string),
+        publish-failed(string),
+        subscribe-failed(string),
+        jetstream-error(string),
+        auth-rejected(string),
+        kv-error(string),
+        invalid-input(string),
+        /// Not part of the architecture doc's original variant set — added
+        /// so JetStream/KV stubs in this phase can return a distinct,
+        /// greppable reason rather than overloading `jetstream-error`/
+        /// `kv-error` for "not implemented yet" vs. "actually failed".
+        not-implemented(string),
+    }
+
+    /// A message received on a subscription or via JetStream pull.
+    record nats-message {
+        subject: string,
+        payload: list<u8>,
+        headers: list<tuple<string, string>>,
+        sequence: option<u64>,
+        reply-to: option<string>,
+    }
+
+    /// JetStream stream configuration (architecture doc §7.1).
+    record stream-config {
+        name: string,
+        subjects: list<string>,
+        max-messages: option<u64>,
+        max-age-secs: option<u64>,
+        replicas: u8,
+        dedup-window-secs: u64,
+    }
+
+    /// Client-side mirror of a durable JetStream consumer's delivery
+    /// position (architecture doc §7.2 `ConsumerCheckpoint`).
+    record consumer-checkpoint {
+        stream-name: string,
+        consumer-name: string,
+        last-delivered-seq: u64,
+    }
+
+    /// Connect using a PQC-signed `ErendNatsCredential` (bincode bytes, per
+    /// `erand-nats-bridge::issue-credential`). No NKey/JWT (classical)
+    /// credential type is accepted anywhere in this interface, per the
+    /// PQC-first mandate.
+    nats-connect: func(credential-bytes: list<u8>, cluster-urls: list<string>) -> result<_, nats-error>;
+
+    /// Pins and verifies VFS3 and prepares one VST3 tunnel for host-side signing.
+    record vat3-binding {
+        server-challenge: list<u8>,
+        transcript: list<u8>,
+        nats-nonce: option<string>,
+    }
+    nats-connect-v3-begin: func(cluster-urls: list<string>) -> result<vat3-binding, nats-error>;
+
+    /// Sends the host-signed VAT3 + SLH proof on the pending tunnel, once.
+    nats-connect-v3-finish: func(validator-id: string, proof: list<u8>) -> result<_, nats-error>;
+
+    /// Gracefully drain in-flight JetStream acks and unsubscribe before
+    /// disconnecting (architecture doc §9.4 shutdown order).
+    nats-drain: func() -> result<_, nats-error>;
+
+    /// Immediately close the connection without draining.
+    nats-disconnect: func() -> result<_, nats-error>;
+
+    /// Current connection state, as a short machine-readable string:
+    /// "disconnected" | "connecting" | "connected" | "draining".
+    nats-connection-state: func() -> string;
+
+    /// Publish to a subject. `headers` may include `Nats-Msg-Id` for
+    /// JetStream dedup (architecture doc §5.4).
+    nats-publish: func(subject: string, payload: list<u8>, headers: list<tuple<string, string>>) -> result<_, nats-error>;
+
+    /// Request-reply, used for BFT quorum ack collection (architecture doc
+    /// §6.3). Blocks (from the caller's perspective) until a reply arrives
+    /// or `timeout-ms` elapses.
+    nats-request: func(subject: string, payload: list<u8>, timeout-ms: u32) -> result<nats-message, nats-error>;
+
+    /// Subscribe to a subject pattern (may include `*`/`>` wildcards).
+    /// Returns an opaque subscription id for use with `nats-poll`/
+    /// `nats-unsubscribe`.
+    nats-subscribe: func(subject-pattern: string) -> result<u64, nats-error>;
+
+    nats-unsubscribe: func(subscription-id: u64) -> result<_, nats-error>;
+
+    /// Non-blocking poll for the next buffered message on a subscription,
+    /// or `none` if no message is currently queued.
+    nats-poll: func(subscription-id: u64) -> option<nats-message>;
+
+    /// Create (or idempotently attach to) a JetStream stream.
+    ///
+    /// **Stubbed in this phase** (Phase 4 per the implementation plan) —
+    /// the signature is authoritative; the body returns
+    /// `nats-error::not-implemented` until Phase 5 lands. See
+    /// `src/transport.rs`.
+    jetstream-create-stream: func(config: stream-config) -> result<_, nats-error>;
+
+    /// Create (or idempotently attach to) a durable JetStream consumer.
+    /// **Stubbed in this phase** — see `jetstream-create-stream`.
+    jetstream-create-consumer: func(stream-name: string, consumer-name: string, deliver-policy: string) -> result<_, nats-error>;
+
+    /// Pull up to `batch` messages from a durable consumer.
+    /// **Stubbed in this phase** — see `jetstream-create-stream`.
+    jetstream-pull: func(stream-name: string, consumer-name: string, batch: u32) -> result<list<nats-message>, nats-error>;
+
+    /// Acknowledge a JetStream message by its delivery subject/reply-to.
+    /// **Stubbed in this phase** — see `jetstream-create-stream`.
+    jetstream-ack: func(subject: string, reply-to: string) -> result<_, nats-error>;
+
+    /// Client-side checkpoint mirror for observability (architecture doc
+    /// §7.2). **Stubbed in this phase** — see `jetstream-create-stream`.
+    jetstream-checkpoint: func(consumer-name: string) -> result<consumer-checkpoint, nats-error>;
+
+    /// Read a value from a JetStream KV bucket (e.g.
+    /// `ERENDNATS_PEER_REGISTRY`, `ERENDNATS_REVOCATION`).
+    /// **Stubbed in this phase** — see `jetstream-create-stream`.
+    kv-get: func(bucket: string, key: string) -> result<option<list<u8>>, nats-error>;
+
+    /// Write a value to a JetStream KV bucket.
+    /// **Stubbed in this phase** — see `jetstream-create-stream`.
+    kv-put: func(bucket: string, key: string, value: list<u8>) -> result<u64, nats-error>;
+
+    /// Health probe: connection state, subscription count, and (once
+    /// implemented) JetStream consumer lag, as a JSON string — polled by
+    /// the Host Dispatcher every 5s per architecture doc §9.4.
+    nats-health-check: func() -> string;
+}

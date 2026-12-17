@@ -1,0 +1,64 @@
+# cargo-deny configuration for erand-nats.
+# Shared, unmodified except this header, with the other 0x307 crate repos.
+# Run with: cargo deny --config <path-to-this-file> check
+# Reference: https://embarkstudios.github.io/cargo-deny/
+
+[graph]
+targets = []
+# Deliberately scans the full opt-in surface, not just the default build. erand-nats has no
+# cargo features of its own today, but its PQC dependencies do, and a crate you can enable is
+# a crate whose advisories you should already know about before you enable it, not after.
+all-features = true
+
+[advisories]
+version = 2
+db-path = "~/.cargo/advisory-db"
+db-urls = ["https://github.com/rustsec/advisory-db"]
+yanked = "deny"
+# Every entry here is a recorded decision, not a silenced warning. The reasoning
+# lives in docs/DEPENDENCY-REVIEW.md; this list and that document are meant to be
+# read together, and an entry without a decision recorded there is a bug.
+ignore = [
+    # bincode 1.x is unmaintained. It produces the canonical byte encoding that
+    # every ErandNatsCredential and RevocationRecord signature is computed over,
+    # so moving to bincode 2 changes the bytes under existing signatures. That is
+    # a wire-format decision with a migration attached, not a dependency bump.
+    { id = "RUSTSEC-2025-0141", reason = "bincode 1.x is the canonical signing encoding; replacing it is a wire-format change tracked separately" },
+    # fxhash is unmaintained and reaches us only through wasmtime, in
+    # erand-nats-host, which is publish = false. It is not in the dependency
+    # graph of either published crate.
+    { id = "RUSTSEC-2025-0057", reason = "transitive via wasmtime in the publish=false test harness only; absent from both published crates" },
+]
+
+[licenses]
+version = 2
+# Permissive licenses compatible with the initiative's own posture (MIT OR Apache-2.0 for the
+# PQC crates, Apache-2.0 for aethel-core per charter D1). Anything not on this list fails the
+# check rather than being silently allowed.
+allow = [
+    "MIT",
+    "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "ISC",
+    "Zlib",
+    "Unicode-3.0",
+    "Unicode-DFS-2016",
+    "CC0-1.0",
+    "MPL-2.0",
+]
+confidence-threshold = 0.8
+
+[bans]
+multiple-versions = "warn"
+wildcards = "deny"
+deny = []
+skip = []
+skip-tree = []
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]
+allow-git = []

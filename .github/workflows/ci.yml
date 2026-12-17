@@ -1,0 +1,211 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  # `cargo test --workspace` from a clean checkout, with nothing built first.
+  # The integration tests build the component themselves when it is absent, so
+  # this job is also the end-to-end suite — it is not a unit-test-only job.
+  native:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check out neighbouring crates
+        shell: bash
+        env:
+          TOKEN: ${{ secrets.SIBLING_REPO_TOKEN || github.token }}
+        run: bash .github/scripts/siblings.sh
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-wasip2
+      - run: cargo build --workspace --all-targets
+      - run: cargo test --workspace
+
+      # Assert the end-to-end tests actually ran. A suite that can quietly
+      # execute zero cases is worse than no suite, because it reports green.
+      - name: the 5 component integration tests ran
+        run: |
+          set -euo pipefail
+          cargo test -p erand-nats-host --test integration -- --list \
+            | tee /tmp/cases.txt
+          count="$(grep -c ': test$' /tmp/cases.txt)"
+          test "$count" -eq 5 || { echo "expected 5 integration tests, found $count"; exit 1; }
+
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check out neighbouring crates
+        shell: bash
+        env:
+          TOKEN: ${{ secrets.SIBLING_REPO_TOKEN || github.token }}
+        run: bash .github/scripts/siblings.sh
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+          targets: wasm32-wasip2
+      - run: cargo fmt --check
+      - run: cargo clippy --workspace --all-targets -- -D warnings
+
+  # The component build, and assertions about the artifact rather than about
+  # the build succeeding. `wasm32-wasip2` emits a Component Model artifact
+  # directly, via the `wit-bindgen` crate's `generate!` macro (src/bindings.rs)
+  # — no `cargo-component` install, and no committed generated-bindings file.
+  component:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check out neighbouring crates
+        shell: bash
+        env:
+          TOKEN: ${{ secrets.SIBLING_REPO_TOKEN || github.token }}
+        run: bash .github/scripts/siblings.sh
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-wasip2
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: wasm-tools
+      - run: cargo build -p erand-nats --target wasm32-wasip2 --release
+
+      - name: artifact is a valid component
+        run: wasm-tools validate --features all target/wasm32-wasip2/release/erand_nats.wasm
+
+      - name: component exports both erend:nats interfaces
+        run: |
+          set -euo pipefail
+          wit="$(wasm-tools component wit target/wasm32-wasip2/release/erand_nats.wasm)"
+          echo "$wit" | grep -q 'export erend:nats/nats-transport@0.2.0;'
+          echo "$wit" | grep -q 'export erend:nats/erand-nats-bridge@0.2.0;'
+
+      # The `component` feature is what a native consumer of the pure-logic
+      # modules turns off to keep this crate's export out of their own
+      # component's world (erand-nats-testkit and erand-nats-host both do
+      # this). Assert the export is genuinely absent, not just that the build
+      # succeeds — a gate that cannot be observed failing is not a gate.
+      - name: --no-default-features drops the export
+        run: |
+          set -euo pipefail
+          cargo build -p erand-nats --target wasm32-wasip2 --release --no-default-features
+          if wasm-tools component wit target/wasm32-wasip2/release/erand_nats.wasm \
+               | grep -q 'export erend:nats/nats-transport'; then
+            echo "component feature is off but the interface is still exported"
+            exit 1
+          fi
+          # Rebuild with the default (component on) for the steps below.
+          cargo build -p erand-nats --target wasm32-wasip2 --release
+
+      # crates/erand-nats-host/wit/world.wit is a hand-maintained snapshot of
+      # the component's exported interfaces, used by wasmtime's bindgen!. A
+      # snapshot that drifts from the artifact produces a host that compiles
+      # against an interface the component does not have, so the snapshot is
+      # compared against the real thing rather than trusted.
+      - name: host WIT snapshot matches the compiled component
+        run: |
+          set -euo pipefail
+          wasm-tools component wit target/wasm32-wasip2/release/erand_nats.wasm > /tmp/full.wit
+          extract() {
+            awk '/^package erend:nats@0.2.0 \{/{f=1} f{print} f&&/^\}$/{exit}' "$1"
+          }
+          extract /tmp/full.wit > /tmp/artifact.wit
+          extract crates/erand-nats-host/wit/world.wit > /tmp/snapshot.wit
+          test -s /tmp/artifact.wit || { echo "no erend:nats package in the artifact"; exit 1; }
+          diff -u /tmp/snapshot.wit /tmp/artifact.wit \
+            || { echo "host WIT snapshot is stale; regenerate it per docs/BUILD.md"; exit 1; }
+
+      # world.wit claims this runtime holds a network capability and no
+      # filesystem capability (security doc §7.2). That claim is about the
+      # shipped artifact, so it gets checked against the shipped artifact.
+      - name: least-privilege claim holds — sockets yes, filesystem no
+        run: |
+          set -euo pipefail
+          wit="$(wasm-tools component wit target/wasm32-wasip2/release/erand_nats.wasm \
+                 | sed -n '/^world root/,/^}/p')"
+          echo "$wit" | grep -q 'import wasi:sockets/tcp@' \
+            || { echo "component no longer imports wasi:sockets/tcp"; exit 1; }
+          if echo "$wit" | grep -q 'import wasi:filesystem'; then
+            echo "component imports wasi:filesystem — world.wit says it never does"
+            exit 1
+          fi
+
+  dry-run-publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check out neighbouring crates
+        shell: bash
+        env:
+          TOKEN: ${{ secrets.SIBLING_REPO_TOKEN || github.token }}
+        run: bash .github/scripts/siblings.sh
+      - uses: dtolnay/rust-toolchain@stable
+      # A single self-contained crate now, so this actually resolves — it
+      # used to need a sibling crate published on crates.io first.
+      - run: cargo publish -p erand-nats --dry-run
+
+  # Build the PACKAGED crate — the exact bytes that go to crates.io — for
+  # wasm32-wasip2, outside the workspace, the way a consumer gets it.
+  #
+  # This is not redundant with dry-run-publish. That job verifies against the
+  # host target, where every wasm32-only module is compiled out entirely (see
+  # docs/ARCHITECTURE.md IDR-ERN-12): a package missing its wit/ directory
+  # would pass every other job here and break on the consumer's first wasm
+  # build. Checking the crate we built is not the same as checking the crate
+  # we ship.
+  packaged-crate-consumer:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check out neighbouring crates
+        shell: bash
+        env:
+          TOKEN: ${{ secrets.SIBLING_REPO_TOKEN || github.token }}
+        run: bash .github/scripts/siblings.sh
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-wasip2
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: wasm-tools
+
+      - name: package the crate
+        run: cargo package -p erand-nats --no-verify
+
+      - name: build the packaged crate for wasm32-wasip2
+        run: |
+          set -euo pipefail
+          work=target/package/consumer
+          rm -rf "$work" && mkdir -p "$work"
+          tar -xzf target/package/erand-nats-*.crate -C "$work"
+          pkg="$(find "$work" -maxdepth 1 -type d -name 'erand-nats-[0-9]*')"
+          test -n "$pkg" || { echo "packaged crate directory not found"; exit 1; }
+
+          for f in wit/world.wit wit/nats-transport.wit wit/erand-nats-bridge.wit \
+                   wit/deps/clocks/world.wit wit/deps/io/world.wit \
+                   wit/deps/random/world.wit wit/deps/sockets/world.wit; do
+            test -f "$pkg/$f" \
+              || { echo "PACKAGED CRATE IS MISSING $f — consumers cannot build the component"; exit 1; }
+          done
+          for f in LICENSE-MIT LICENSE-APACHE; do
+            test -f "$pkg/$f" \
+              || { echo "PACKAGED CRATE IS MISSING $f — crates.io would show a dead link"; exit 1; }
+          done
+
+          cd "$pkg"
+          cargo build --target wasm32-wasip2 --release
+
+      - name: packaged artifact is a component exporting both interfaces
+        run: |
+          set -euo pipefail
+          pkg="$(find target/package/consumer -maxdepth 1 -type d -name 'erand-nats-[0-9]*')"
+          artifact="$pkg/target/wasm32-wasip2/release/erand_nats.wasm"
+          wasm-tools validate --features all "$artifact"
+          wit="$(wasm-tools component wit "$artifact")"
+          echo "$wit" | grep -q 'export erend:nats/nats-transport@0.2.0;'
+          echo "$wit" | grep -q 'export erend:nats/erand-nats-bridge@0.2.0;'

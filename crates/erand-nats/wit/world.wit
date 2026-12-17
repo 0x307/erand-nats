@@ -1,0 +1,27 @@
+package erend:nats@0.2.0;
+
+/// The WASM Component world for the erand-nats Runtime.
+///
+/// Per security doc §7.2's least-privilege capability table for the "NATS
+/// Runtime" role: this is the **only** one of the three runtimes granted a
+/// network capability (`wasi:sockets/tcp`). It additionally imports clocks
+/// (connect timeouts, ping intervals, credential expiry checks),
+/// `wasi:io/poll` (async socket readiness), and `wasi:random/random`
+/// (nonce generation, ephemeral key generation for its own PQC identity).
+/// It deliberately imports **no** `wasi:filesystem` capability — see
+/// `docs/ARCHITECTURE.md` for the binding rationale.
+world nats-world {
+    export nats-transport;
+    export erand-nats-bridge;
+
+    import wasi:clocks/monotonic-clock@0.2.8;
+    import wasi:clocks/wall-clock@0.2.8;
+    import wasi:random/random@0.2.8;
+    import wasi:io/poll@0.2.8;
+    import wasi:io/streams@0.2.8;
+    import wasi:io/error@0.2.8;
+    import wasi:sockets/network@0.2.8;
+    import wasi:sockets/instance-network@0.2.8;
+    import wasi:sockets/tcp@0.2.8;
+    import wasi:sockets/tcp-create-socket@0.2.8;
+}

@@ -1,0 +1,29 @@
+[package]
+name = "erand-nats-host"
+description = "Native host harness demonstrating how a broader transport/runtime solution loads and drives the erand-nats.wasm Component Model artifact via wasmtime, with WASI 0.2 sockets/clocks/random wired per the least-privilege capability table in the security architecture doc. Also serves as the integration-test harness proving end-to-end NATS pub/sub through the real compiled component."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+publish = false
+
+[features]
+default = ["pure-pqc", "hybrid"]
+pure-pqc = ["erand-nats/pure-pqc", "erand-nats-testkit/pure-pqc"]
+hybrid = ["erand-nats/hybrid", "erand-nats-testkit/hybrid"]
+
+[dependencies]
+wasmtime = { version = "48", features = ["component-model"] }
+wasmtime-wasi = "48"
+anyhow = "1.0"
+erand-nats-testkit = { version = "0.2.0", path = "../erand-nats-testkit", default-features = false }
+erand-nats = { version = "0.2.0", path = "../erand-nats", default-features = false }
+
+[dev-dependencies]
+serde_json = "1.0"
+
+[[bin]]
+name = "erand-nats-host"
+path = "src/bin/main.rs"

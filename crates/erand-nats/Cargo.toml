@@ -1,0 +1,61 @@
+[package]
+name = "erand-nats"
+description = "Unified post-quantum NATS suite: WASM Component client (erend:nats@0.2.0), VST2/VFS2 ML-KEM-768 Sentinel tunnel, governance credentials/ACLs/revocation bridged with aethel-auth, pluggable signers, VAT1 PoP, SLH-DSA control proofs, and NATS Auth Callout."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+homepage = "https://0x307.com/crates"
+documentation = "https://docs.rs/erand-nats"
+readme = "../../README.md"
+keywords = ["nats", "post-quantum", "pqc", "auth-callout", "wasm-component"]
+categories = ["cryptography", "network-programming", "authentication", "wasm"]
+
+[lib]
+name = "erand_nats"
+crate-type = ["cdylib", "rlib"]
+
+[features]
+default = ["component", "pure-pqc", "hybrid"]
+pure-pqc = ["witan/pure-pqc"]
+hybrid = ["dep:sha2", "dep:hkdf", "witan/hybrid"]
+component = ["dep:wit-bindgen"]
+# Kept as backwards-compatible feature aliases; `acl::source` and `callout` are now always present.
+source-assertion = []
+callout = []
+# Native async tokio loopback $SYS.REQ.USER.AUTH wire service + /metrics /healthz /readyz HTTP.
+callout-live = ["dep:tokio"]
+
+[dependencies]
+aethel-auth = { version = "0.5.0", path = "../../../aethel-runtime/crates/aethel-auth" }
+base64 = "0.22"
+bincode = "1.3.3"
+chacha20poly1305 = { version = "0.10", default-features = false, features = ["alloc"] }
+hex = "0.4"
+hkdf = { version = "0.12", optional = true }
+pqc-certs = { version = "0.3.0", path = "../../../pqc-certs", default-features = false, features = ["std", "ml-dsa", "slh-dsa", "ml-kem"] }
+pqc-kem = { version = "0.4.0", path = "../../../pqc-kem", default-features = false, features = ["std", "ml-kem"] }
+pqc-sig = { version = "0.6.0", path = "../../../pqc-sig", default-features = false, features = ["std", "ml-dsa", "slh-dsa"] }
+rand = { version = "0.8", default-features = false, features = ["getrandom", "std", "std_rng"] }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+sha2 = { version = "0.10", default-features = false, optional = true }
+sha3 = { version = "0.10", default-features = false }
+subtle = { version = "2.6", default-features = false }
+thiserror = "2.0"
+witan = { version = "0.3.0", path = "../../../witan-gossip/witan", default-features = false, features = ["native-crypto"] }
+zeroize = { version = "1.9", features = ["derive"] }
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+wit-bindgen = { version = "0.61", optional = true }
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+tokio = { version = "1", optional = true, features = ["rt-multi-thread", "macros", "time", "sync", "net", "io-util"] }
+
+[dev-dependencies]
+aethel-auth = { version = "0.5.0", path = "../../../aethel-runtime/crates/aethel-auth", features = ["holder"] }
+aethel-core = { version = "0.8.0", path = "../../../aethel-core" }
+proptest = "1.4"
+tempfile = "3"

@@ -1,0 +1,32 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/erand-nats-testkit",
+    "crates/erand-nats",
+    "crates/erand-nats-host",
+]
+
+[workspace.package]
+version = "0.2.0"
+edition = "2021"
+rust-version = "1.89"
+license = "Apache-2.0 OR MIT"
+authors = ["Kenneth Harper"]
+repository = "https://github.com/0x307/erand-nats"
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true
+
+[profile.dev]
+opt-level = 0
+debug = true
+
+[profile.dev.package.slh-dsa]
+opt-level = 2
+
+[profile.dev.package.keccak]
+opt-level = 2

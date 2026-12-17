@@ -1,0 +1,26 @@
+[package]
+name = "erand-nats-testkit"
+description = "In-process mock NATS server and pure ML-KEM-768 tunnel harness for erand-nats native and WASM-component integration tests."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+readme = "../../README.md"
+keywords = ["nats", "testing", "mock", "post-quantum"]
+categories = ["development-tools::testing", "network-programming"]
+publish = false
+
+[lib]
+name = "erand_nats_testkit"
+crate-type = ["rlib"]
+
+[features]
+default = ["pure-pqc", "hybrid"]
+pure-pqc = ["erand-nats/pure-pqc"]
+hybrid = ["erand-nats/hybrid"]
+
+[dependencies]
+erand-nats = { version = "0.2.0", path = "../erand-nats", default-features = false }
+serde_json = "1.0"

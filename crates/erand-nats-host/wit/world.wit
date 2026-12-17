@@ -1,0 +1,136 @@
+// world.wit — host-side view of the erand-nats component, for use with
+// `wasmtime::component::bindgen!` in `src/lib.rs`.
+//
+// This intentionally omits the WASI *imports* that the compiled
+// `erand_nats.wasm` artifact actually needs (see `docs/BUILD.md` "Updating
+// the host WIT snapshot" for how to regenerate the full snapshot via
+// `wasm-tools component wit`). Those imports are satisfied at
+// instantiation time by `wasmtime_wasi::p2::add_to_linker_sync`, which
+// registers the complete WASI 0.2 (`wasi:cli/command`) surface into the
+// `Linker` independently of what this Rust-side world declares —
+// `wasmtime`'s component linker matches by import name against whatever
+// the `Linker` provides, not against this file. Keeping this file
+// export-only avoids `wasmtime::component::bindgen!` needing to know how
+// to generate linking glue for WASI interfaces that have non-uniform
+// `add_to_linker` signatures in `wasmtime-wasi`'s bundled bindings (some
+// take an extra `LinkOptions` argument) — a real friction point
+// encountered while implementing this crate, documented here rather than
+// silently worked around, in keeping with this project's practice of
+// flagging rather than hiding implementation-level surprises.
+package root:component;
+
+world root {
+  export erend:nats/nats-transport@0.2.0;
+  export erend:nats/erand-nats-bridge@0.2.0;
+}
+
+package erend:nats@0.2.0 {
+  interface nats-transport {
+    variant nats-error {
+      not-connected,
+      connect-failed(string),
+      publish-failed(string),
+      subscribe-failed(string),
+      jetstream-error(string),
+      auth-rejected(string),
+      kv-error(string),
+      invalid-input(string),
+      not-implemented(string),
+    }
+
+    record nats-message {
+      subject: string,
+      payload: list<u8>,
+      headers: list<tuple<string, string>>,
+      sequence: option<u64>,
+      reply-to: option<string>,
+    }
+
+    record stream-config {
+      name: string,
+      subjects: list<string>,
+      max-messages: option<u64>,
+      max-age-secs: option<u64>,
+      replicas: u8,
+      dedup-window-secs: u64,
+    }
+
+    record consumer-checkpoint {
+      stream-name: string,
+      consumer-name: string,
+      last-delivered-seq: u64,
+    }
+
+    nats-connect: func(credential-bytes: list<u8>, cluster-urls: list<string>) -> result<_, nats-error>;
+
+    /// Pins and verifies VFS3 and prepares one VST3 tunnel for host-side signing.
+    record vat3-binding {
+        server-challenge: list<u8>,
+        transcript: list<u8>,
+        nats-nonce: option<string>,
+    }
+    nats-connect-v3-begin: func(cluster-urls: list<string>) -> result<vat3-binding, nats-error>;
+
+    /// Sends the host-signed VAT3 + SLH proof on the pending tunnel, once.
+    nats-connect-v3-finish: func(validator-id: string, proof: list<u8>) -> result<_, nats-error>;
+
+    nats-drain: func() -> result<_, nats-error>;
+
+    nats-disconnect: func() -> result<_, nats-error>;
+
+    nats-connection-state: func() -> string;
+
+    nats-publish: func(subject: string, payload: list<u8>, headers: list<tuple<string, string>>) -> result<_, nats-error>;
+
+    nats-request: func(subject: string, payload: list<u8>, timeout-ms: u32) -> result<nats-message, nats-error>;
+
+    nats-subscribe: func(subject-pattern: string) -> result<u64, nats-error>;
+
+    nats-unsubscribe: func(subscription-id: u64) -> result<_, nats-error>;
+
+    nats-poll: func(subscription-id: u64) -> option<nats-message>;
+
+    jetstream-create-stream: func(config: stream-config) -> result<_, nats-error>;
+
+    jetstream-create-consumer: func(stream-name: string, consumer-name: string, deliver-policy: string) -> result<_, nats-error>;
+
+    jetstream-pull: func(stream-name: string, consumer-name: string, batch: u32) -> result<list<nats-message>, nats-error>;
+
+    jetstream-ack: func(subject: string, reply-to: string) -> result<_, nats-error>;
+
+    jetstream-checkpoint: func(consumer-name: string) -> result<consumer-checkpoint, nats-error>;
+
+    kv-get: func(bucket: string, key: string) -> result<option<list<u8>>, nats-error>;
+
+    kv-put: func(bucket: string, key: string, value: list<u8>) -> result<u64, nats-error>;
+
+    nats-health-check: func() -> string;
+  }
+  interface erand-nats-bridge {
+    init: func(config-json: string) -> result<_, string>;
+
+    get-identity: func() -> result<string, string>;
+
+    issue-credential: func(subject-node-id: string, subject-sig-public-key: list<u8>, permissions-json: string, ttl-secs: u64) -> result<list<u8>, string>;
+
+    verify-credential: func(credential-bytes: list<u8>, trusted-issuers: list<tuple<string, list<u8>>>) -> result<bool, string>;
+
+    sign-auth-nonce: func(nonce: list<u8>) -> result<list<u8>, string>;
+
+    verify-auth-nonce: func(sig-public-key: list<u8>, nonce: list<u8>, signature: list<u8>) -> result<bool, string>;
+
+    begin-tunnel-key-exchange: func(peer-kem-public-key-json: string) -> result<tuple<string, list<u8>>, string>;
+
+    complete-tunnel-key-exchange: func(ciphertext-json: string) -> result<list<u8>, string>;
+
+    payload-type-to-subject: func(payload-type-id: u8, network: string, epoch: string, node-id: string) -> result<string, string>;
+
+    subject-to-payload-type: func(subject: string) -> option<u8>;
+
+    record-revocation: func(node-id: string, sig-public-key: list<u8>) -> result<_, string>;
+
+    mark-revocation-synced: func() -> result<_, string>;
+
+    check-revocation: func(node-id: string, sig-public-key: list<u8>) -> result<bool, string>;
+  }
+}

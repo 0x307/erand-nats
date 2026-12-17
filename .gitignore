@@ -1,0 +1,8 @@
+/target
+**/target
+Cargo.lock.bak
+*.wasm.sig
+src/bindings.rs
+.DS_Store
+*.log
+.vscode/

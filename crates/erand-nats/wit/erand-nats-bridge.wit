@@ -1,0 +1,108 @@
+// erand-nats-bridge.wit — PQC-native identity, credential, subject-taxonomy,
+// and PQC AEAD tunnel-key helpers exported directly by the erand-nats
+// Runtime itself.
+//
+// Architectural note (see docs/ARCHITECTURE.md "IDR-ERN-1" at the
+// workspace root for the full rationale): the witan-gossip-docs
+// architecture doc (§9.3) specifies `gossip-nats-bridge` as an interface
+// **exported by the Gossip Runtime** (extending its existing,
+// unmodified `gossip-protocol.wit`), consumed by the NATS Runtime. This
+// project's constraint is to avoid modifying `witan-gossip` if at all
+// possible. This interface therefore provides the *equivalent*
+// capability set using erand-nats's own decoupled PQC identity (see
+// `erand-nats-core::identity`), so the runtime is fully self-contained and
+// independently testable today.
+//
+// A future integration phase MAY have the host wire this identity to be
+// co-signed/attested by the witan-gossip node's own `NodeIdentity` — e.g.
+// by having the host call witan-gossip's *existing, unmodified*
+// `gossip-get-node-identity` / `gossip-verify-signature` functions and
+// pass the resulting public material into `set-trusted-issuer` below —
+// without requiring any change to `witan-gossip/wit/gossip-protocol.wit`.
+//
+// Part of the `erend:nats@0.2.0` package (declared once, in `world.wit`).
+
+interface erand-nats-bridge {
+
+    /// Initialize erand-nats's own PQC identity and configuration.
+    ///
+    /// `config-json` matches `erand_nats_core::config::NatsRuntimeConfig`'s
+    /// JSON schema (see that module's doc comment) — deliberately mirroring
+    /// witan-gossip's `gossip-init(config-json: string)` convention so a
+    /// host wiring both components together has one consistent pattern.
+    init: func(config-json: string) -> result<_, string>;
+
+    /// The runtime's own public identity, as JSON
+    /// (`erand_nats_core::identity::IdentityPublic`).
+    get-identity: func() -> result<string, string>;
+
+    /// Issue (self-sign) an `ErendNatsCredential` for `subject-node-id`,
+    /// scoped to `permissions-json`
+    /// (`erand_nats_core::credential::NatsPermissions` JSON), valid for
+    /// `ttl-secs` seconds from now. Returns the bincode-encoded credential
+    /// bytes, ready for `nats-transport::nats-connect`.
+    ///
+    /// Signed exclusively with ML-DSA-65 — no classical NKey/JWT material
+    /// is ever produced, per the PQC-first mandate.
+    issue-credential: func(subject-node-id: string, subject-sig-public-key: list<u8>, permissions-json: string, ttl-secs: u64) -> result<list<u8>, string>;
+
+    /// Verify a peer-presented `ErendNatsCredential` (bincode bytes).
+    ///
+    /// `trusted-issuers` lists `(node-id, ml-dsa-65-sig-public-key)` pairs
+    /// this call should treat as recognized issuers (security doc §4.2 step
+    /// b). The caller (Auth Callout Service equivalent) sources them from
+    /// the peer/issuer registry.
+    ///
+    /// **The public key is part of the identity here, not decoration.** A
+    /// credential carries the issuer public key its own signature is checked
+    /// against, so it is self-certifying: anyone can mint one naming a
+    /// trusted node as issuer and sign it with their own key. Step (b) is
+    /// the only thing that rejects it, and it can only do so by comparing
+    /// the key as well as the id. An earlier version of this interface took
+    /// node-ids alone and could not.
+    verify-credential: func(credential-bytes: list<u8>, trusted-issuers: list<tuple<string, list<u8>>>) -> result<bool, string>;
+
+    /// Sign a server-supplied nonce for a mutual-auth handshake step.
+    sign-auth-nonce: func(nonce: list<u8>) -> result<list<u8>, string>;
+
+    /// Verify a nonce signature against a peer's ML-DSA-65 public key.
+    verify-auth-nonce: func(sig-public-key: list<u8>, nonce: list<u8>, signature: list<u8>) -> result<bool, string>;
+
+    /// Begin a PQC AEAD tunnel key exchange (architecture doc §5.3 Mode 2)
+    /// with a peer, given the peer's hybrid-KEM public key (JSON, per
+    /// `pqc_kem::types::HybridPublicKey::to_json`). Returns
+    /// `(ciphertext-json, tunnel-key-32-bytes)` — the ciphertext must be
+    /// sent to the peer, who recovers the same tunnel key via
+    /// `complete-tunnel-key-exchange`.
+    begin-tunnel-key-exchange: func(peer-kem-public-key-json: string) -> result<tuple<string, list<u8>>, string>;
+
+    /// Complete a PQC AEAD tunnel key exchange as the receiving side,
+    /// given the ciphertext produced by `begin-tunnel-key-exchange`.
+    /// Returns the resulting 32-byte tunnel key (identical to the
+    /// initiator's).
+    complete-tunnel-key-exchange: func(ciphertext-json: string) -> result<list<u8>, string>;
+
+    /// Map a `PayloadType` discriminant (0=transaction .. 4=peer-discovery,
+    /// matching witan-gossip's `gossip-publish` convention) to its NATS
+    /// subject.
+    payload-type-to-subject: func(payload-type-id: u8, network: string, epoch: string, node-id: string) -> result<string, string>;
+
+    /// Extract a `PayloadType` discriminant from a concrete subject, if it
+    /// matches the known taxonomy.
+    subject-to-payload-type: func(subject: string) -> option<u8>;
+
+    /// Record a revocation locally (mirrors the `ERENDNATS_REVOCATION` KV
+    /// bucket once JetStream KV lands; until then this is the
+    /// authoritative in-memory registry for this runtime instance).
+    record-revocation: func(node-id: string, sig-public-key: list<u8>) -> result<_, string>;
+
+    /// Mark the local revocation registry as having completed at least one
+    /// sync pass (required before `check-revocation` will return `ok(_)`
+    /// rather than fail-closed `err(_)` — security doc §5.4).
+    mark-revocation-synced: func() -> result<_, string>;
+
+    /// Fail-closed revocation check: `ok(true)` = revoked, `ok(false)` =
+    /// not revoked, `err(_)` = the check could not be completed (caller
+    /// MUST treat this as "reject", never "allow").
+    check-revocation: func(node-id: string, sig-public-key: list<u8>) -> result<bool, string>;
+}
